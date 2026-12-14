@@ -1,6 +1,10 @@
 package consumer
 
-import "github.com/segmentio/kafka-go"
+import (
+	"time"
+
+	"github.com/segmentio/kafka-go"
+)
 
 func NewReader(
 	brokers []string,
@@ -8,11 +12,13 @@ func NewReader(
 	groupID string,
 ) *kafka.Reader {
 	config := kafka.ReaderConfig{
-		Brokers:  brokers,
-		Topic:    topic,
-		GroupID:  groupID,
-		MinBytes: 1,
-		MaxBytes: 10 * 1024 * 1024,
+		Brokers:          brokers,
+		Topic:            topic,
+		GroupID:          groupID,
+		MinBytes:         1,
+		MaxBytes:         10 * 1024 * 1024,
+		MaxWait:          500 * time.Millisecond,
+		ReadBatchTimeout: 1 * time.Second,
 	}
 
 	return kafka.NewReader(config)

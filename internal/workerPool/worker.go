@@ -1,19 +1,17 @@
 package workerpool
 
 import (
-	"context"
 	"encoding/json"
-	"log"
 	"log/slog"
 	"project/internal/models"
 	"project/internal/router"
+	"sync"
 
 	"github.com/segmentio/kafka-go"
 )
 
 type WorkerPool struct {
-	Context context.Context
-	In      chan kafka.Message
+	In chan kafka.Message
 
 	AmountWorkers int
 	pool          []*Worker
@@ -22,7 +20,7 @@ type WorkerPool struct {
 }
 
 func NewWorkerPool(
-	ctx context.Context,
+
 	in chan kafka.Message,
 
 	amountWorkers int,
@@ -31,7 +29,7 @@ func NewWorkerPool(
 
 ) *WorkerPool {
 	return &WorkerPool{
-		ctx,
+
 		in,
 
 		amountWorkers,
@@ -42,36 +40,37 @@ func NewWorkerPool(
 }
 
 func (p *WorkerPool) Start() {
+	wg := &sync.WaitGroup{}
 	for i := 0; i < p.AmountWorkers; i++ {
-		worker := NewWorker(p.Context, p.In, p.Router, p.Logger)
+		worker := NewWorker(p.In, p.Router, p.Logger)
 		p.pool = append(p.pool, worker)
-		go worker.Run()
+		wg.Add(1)
+		go worker.Run(wg)
 
 	}
+	go func() {
+		wg.Wait()
+		p.Router.CloseChans()
+	}()
 }
 
 type Worker struct {
-	ctx context.Context
-	in  chan kafka.Message
+	in chan kafka.Message
 
 	router *router.Router
 	logger *slog.Logger
 }
 
-func NewWorker(ctx context.Context, in chan kafka.Message,
+func NewWorker(in chan kafka.Message,
 	router *router.Router, logger *slog.Logger,
 ) *Worker {
-	return &Worker{ctx, in, router, logger}
+	return &Worker{in, router, logger}
 }
-func (w *Worker) Run() {
-
+func (w *Worker) Run(wg *sync.WaitGroup) {
+	defer wg.Done()
 	for {
-		select {
-		case <-w.ctx.Done():
-
-			log.Print("context cancelled")
-			return
-		case msg := <-w.in:
+		msg, ok := <-w.in
+		if ok {
 			var msgParsed models.Event
 			if err := json.Unmarshal(msg.Value, &msgParsed); err == nil {
 				ev := models.ProcessedEvent{
@@ -79,7 +78,7 @@ func (w *Worker) Run() {
 					KafkaMessage: msg,
 				}
 
-				w.router.Route(w.ctx, ev)
+				w.router.Route(ev)
 			} else {
 				w.logger.Error(
 					"failed to decode event",
@@ -91,6 +90,10 @@ func (w *Worker) Run() {
 				)
 				continue
 			}
+		} else {
+			w.logger.Info("worker is over")
+			return
 		}
+
 	}
 }

@@ -15,7 +15,8 @@ type Producer struct {
 func NewProducer(addr, topic string) *Producer {
 	return &Producer{
 
-		writer: &kafka.Writer{Addr: kafka.TCP(addr),
+		writer: &kafka.Writer{
+			Addr:     kafka.TCP(addr),
 			Topic:    topic,
 			Balancer: &kafka.Hash{},
 		},

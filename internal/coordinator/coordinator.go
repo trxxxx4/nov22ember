@@ -33,25 +33,31 @@ func NewCommitCoordinator(reader *kafka.Reader, logger *slog.Logger) *CommitCoor
 	}
 }
 
-func (c *CommitCoordinator) Run(ctx context.Context) error {
+func (c *CommitCoordinator) Run(ctx context.Context, cancel context.CancelFunc) error {
 	ticker := time.NewTicker(time.Second)
 	for {
 		select {
-		case <-ctx.Done():
-			for i := range c.messages {
-				if last, found, ind := getCommitOffset(c.messages[i]); found {
-					if err := c.reader.CommitMessages(ctx, last); err != nil {
-						c.logger.Error("reader CommitMessages error",
-							"error", err)
+		case msg, ok := <-c.AckChan:
+			if !ok {
+				for i := range c.messages {
+					if last, found, ind := getCommitOffset(c.messages[i]); found {
+						if err := c.reader.CommitMessages(ctx, last); err != nil {
+							c.logger.Error("reader CommitMessages error",
+								"error", err)
 
-					} else {
-						c.messages[i] = c.messages[i][ind:]
+						} else {
+							c.messages[i] = c.messages[i][ind+1:]
+						}
 					}
 				}
+				if len(c.messages) == 0 {
+					str := "reader CommitMessages on turning off for partition completed; bucket was already empty"
+					c.logger.Info(str)
+				}
+				c.logger.Info("acknowledgement channel is closed")
+				cancel()
+				return nil
 			}
-			return ctx.Err()
-		case msg := <-c.AckChan:
-
 			c.Ack(msg)
 		case msg := <-c.RegChan:
 

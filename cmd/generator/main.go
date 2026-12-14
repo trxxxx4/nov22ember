@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"os"
 	"project/internal/models"
 	"project/internal/producer"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,15 +30,13 @@ var choises []Choise = []Choise{
 	{models.StockUpdated, 0.1},
 }
 
-func run(wp *WeightedPicker) error {
+func run(wp *WeightedPicker, wg *sync.WaitGroup, p *producer.Producer) {
 	ctx, cancel := context.WithTimeout(
 		context.Background(),
 		5*time.Second,
 	)
 	defer cancel()
 
-	p := producer.NewProducer("localhost:9092", "events")
-	defer p.Close()
 	eventType := wp.Pick()
 
 	event := models.Event{
@@ -48,8 +48,10 @@ func run(wp *WeightedPicker) error {
 		Quantity:  AddQuanity(eventType),
 		NewStock:  AddStockApdate(eventType),
 	}
-
-	return p.Publish(ctx, event)
+	if err := p.Publish(ctx, event); err != nil {
+		log.Fatal("marshal error", err)
+	}
+	wg.Done()
 
 }
 
@@ -67,6 +69,17 @@ func main() {
 		log.Fatal(err)
 	}
 
+	address := os.Getenv("ADDRESS")
+	if address == "" {
+		log.Fatal("address from .env is not provided")
+	}
+	topic := os.Getenv("TOPIC")
+	if topic == "" {
+		log.Fatal("topic from .env is not provided")
+	}
+	p := producer.NewProducer(address, topic)
+	defer p.Close()
+
 	interval := time.Duration(float64(time.Second) / *rps)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -75,17 +88,22 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	iterations := 0
+	wg := sync.WaitGroup{}
+
+cycle:
 	for {
 		select {
 		case <-ctx.Done():
-			fmt.Println("Total events:", iterations)
-			return
+			break cycle
 		case <-ticker.C:
 			iterations++
-			if err := run(weightPicker); err != nil {
-				log.Fatal(err)
-			}
+			wg.Add(1)
+			go run(weightPicker, &wg, p)
+
 		}
 	}
+
+	wg.Wait()
+	fmt.Println("Total events:", iterations)
 
 }

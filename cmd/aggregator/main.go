@@ -21,8 +21,9 @@ import (
 )
 
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
+	ctxSyscall, cancelSyscall := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancelSyscall()
+	ctx, cancel := context.WithCancel(context.Background())
 
 	//
 	if err := os.MkdirAll("logs", 0755); err != nil {
@@ -46,15 +47,29 @@ func main() {
 			},
 		),
 	)
+	//
+
+	address := os.Getenv("ADDRESS")
+	if address == "" {
+		log.Fatal("address from .env is not provided")
+	}
+	topic := os.Getenv("TOPIC")
+	if topic == "" {
+		log.Fatal("topic from .env is not provided")
+	}
+	groupID := os.Getenv("GROUPID")
+	if groupID == "" {
+		log.Fatal("groupID from .env is not provided")
+	}
 
 	//
-	reader := consumer.NewReader([]string{"localhost:9092"}, "events", "aggregator")
+	reader := consumer.NewReader([]string{address}, topic, groupID)
 	coordinator := coordinator.NewCommitCoordinator(reader, logger)
-	go coordinator.Run(ctx)
-	consumer := consumer.NewConsumer(reader, coordinator)
+	go coordinator.Run(ctx, cancel)
+	consumer := consumer.NewConsumer(reader, coordinator, logger)
 	defer consumer.Close()
 	consumerChan := make(chan kafka.Message, 1000)
-	go consumer.Run(ctx, consumerChan)
+	go consumer.Run(ctxSyscall, consumerChan)
 
 	ctxPool, cancelPool := context.WithTimeout(
 		ctx,
@@ -84,10 +99,13 @@ func main() {
 	interval := 5 * time.Second
 	batchSize := 100
 	amountWorkers := 6
-	batcherPool := batcherpool.NewBatcherPool(ctx, amountBatcher, interval, batchSize, sink, 5, 500*time.Millisecond, 5*time.Second, logger, coordinator)
-	router := router.NewRouter(batcherPool.Routes)
+	//workerPoolIsClosed := make(chan struct{})
+	batcherPool := batcherpool.NewBatcherPool(ctx, amountBatcher, interval, batchSize, sink,
+		5, 500*time.Millisecond, 5*time.Second, logger, coordinator)
 
-	workerpool := workerpool.NewWorkerPool(ctx, consumerChan, amountWorkers, router, logger)
+	router := router.NewRouter(batcherPool.Routes, logger)
+
+	workerpool := workerpool.NewWorkerPool(consumerChan, amountWorkers, router, logger)
 	workerpool.Start()
 	logger.Info("application_ready",
 		"workers", amountWorkers,

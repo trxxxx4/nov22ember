@@ -3,7 +3,7 @@ export
 
 
 aggr:
-	go run ./cmd/aggregator
+	- go run  ./cmd/aggregator
 
 gen:
 	go run ./cmd/generator

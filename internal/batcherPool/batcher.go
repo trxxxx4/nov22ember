@@ -8,6 +8,7 @@ import (
 	"project/internal/coordinator"
 	"project/internal/models"
 	"project/internal/sink"
+	"strconv"
 	"sync"
 	"time"
 
@@ -48,23 +49,21 @@ func NewBatcherPool(ctx context.Context, amountBatchers int, interval time.Durat
 	batcherPool := []*Batcher{}
 	routes := []chan<- models.ProcessedEvent{}
 	wg := new(sync.WaitGroup)
-	defer wg.Done()
+
 	for i := 0; i < amountBatchers; i++ {
 		ch := make(chan models.ProcessedEvent, 1000)
 		batcher := NewBatcher(ctx, ch, interval, batchVolume, sink, retries, initialDelay, maxDelay, logger, p.coordinator)
-		go batcher.Run(wg)
 		wg.Add(1)
+		go batcher.Run(wg, i+1)
 		routes = append(routes, ch)
 		batcherPool = append(batcherPool, batcher)
 	}
 	p.pool = batcherPool
 	p.Routes = routes
 	go func() {
-		<-ctx.Done() // Ждем, пока контекст закроется
-		for i := range p.Routes {
-			close(p.Routes[i])
-		} // Закрываем канал: новые задачи не принимаются
-		wg.Wait() // Ждем, пока все воркеры доделают текущие задачи
+		wg.Wait()
+		logger.Info("butcherpool is over")
+		close(p.coordinator.AckChan)
 
 	}()
 	return &p
@@ -104,23 +103,13 @@ func NewBatcher(ctx context.Context, ch <-chan models.ProcessedEvent, interval t
 		coordinator:  coordinator,
 	}
 }
-func (b *Batcher) Run(wg *sync.WaitGroup) {
+func (b *Batcher) Run(wg *sync.WaitGroup, number int) {
 	defer wg.Done()
 	ticker := time.NewTicker(b.interval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-b.context.Done():
-			b.logger.Info("context cancelled, flushing remaining events")
-			// Используем отдельный контекст с таймаутом для graceful shutdown
-			flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if err := b.flush(flushCtx); err != nil {
-				b.logger.Error("final flush failed on context cancel", "error", err)
-			}
-			cancel()
-			return
-
 		case <-ticker.C:
 			if err := b.flush(b.context); err != nil {
 				b.logger.Error("periodic flush failed", "error", err)
@@ -128,10 +117,15 @@ func (b *Batcher) Run(wg *sync.WaitGroup) {
 
 		case event, ok := <-b.channel:
 			if !ok {
-				b.logger.Info("channel closed, flushing remaining events")
-				if err := b.flush(b.context); err != nil {
-					b.logger.Error("final flush failed on channel close", "error", err)
+				b.logger.Info("context cancelled, flushing remaining events")
+				// Используем отдельный контекст с таймаутом для graceful shutdown
+				flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := b.flush(flushCtx); err != nil {
+					b.logger.Error("final flush failed on context cancel", "error", err)
 				}
+				cancel()
+				str := "butcher " + strconv.Itoa(number) + " is over"
+				b.logger.Info(str)
 				return
 			}
 
